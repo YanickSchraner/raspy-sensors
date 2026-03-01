@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import qwiic_pir
+import smbus2
 
 
 @dataclass(frozen=True)
@@ -32,9 +33,16 @@ class PIRSensor:
     communicates via I2C at 0x12 by default.
     """
 
-    def __init__(self, address: int = 0x12) -> None:
+    def __init__(self, address: int = 0x12, bus: int = 1) -> None:
         self._pir = qwiic_pir.QwiicPIR(address=address)
-        if not self._pir.begin():
+        # qwiic_i2c.isDeviceConnected (used by begin()) probes via write_quick,
+        # which this sensor silently ignores. Verify presence by reading ID directly.
+        try:
+            with smbus2.SMBus(bus) as b:
+                dev_id = b.read_byte_data(address, self._pir.ID)
+        except OSError:
+            dev_id = -1
+        if dev_id != self._pir.DEV_ID:
             msg = f"PIR sensor not found at I2C address 0x{address:02X}"
             raise OSError(msg)
 

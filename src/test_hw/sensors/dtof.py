@@ -41,6 +41,7 @@ _CONTENTS_MEAS = 0x10  # measurement result contents ID
 
 _DEVICE_ID_TMF882X = 0x08
 _NUM_ZONES = 9  # 3×3 SPAD map
+_MAX_DISTANCE_MM = 5000  # TMF8820 rated maximum range
 
 
 @dataclass(frozen=True)
@@ -186,7 +187,7 @@ class DTOFSensor:
             zone = data[off + 3] & 0x0F
             if zone < _NUM_ZONES:
                 confidences[zone] = confidence
-                distances[zone] = distance if confidence > 0 else -1
+                distances[zone] = distance if confidence > 0 and distance <= _MAX_DISTANCE_MM else -1
 
         # Clear interrupt
         self._write_byte(_REG_INT_STATUS, 0x01)
