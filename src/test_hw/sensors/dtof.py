@@ -34,7 +34,7 @@ _REG_FACTORY_CAL_CFG = 0x20
 _ENABLE_PON = 0x01  # Power-on
 _ENABLE_WAKEUP = 0x02  # Wake from standby
 _CMD_LOAD_CONFIG = 0x08
-_CMD_START = 0x02
+_CMD_START = 0x10  # MEASURE command (0x02 is factory-calibration write)
 _CMD_STOP = 0xFF
 _STAT_OK = 0x00
 _CONTENTS_MEAS = 0x10  # measurement result contents ID
@@ -151,25 +151,42 @@ class DTOFSensor:
         time.sleep(0.05)
 
     def _parse_result(self) -> DTOFReading:
-        """Read the 132-byte result block and extract zone distances."""
+        """Read the 132-byte result block and extract zone distances.
+
+        Block layout (TMF882x application firmware):
+          Bytes  0–19  Header — result_num[0], reserved[1], num_valid[2],
+                        reserved[3], ambient[4:8], photon_count[8:12],
+                        ref_count[12:16], sys_tick[16:20]
+          Bytes 20+    Object entries, 4 bytes each:
+                        [confidence(1B), dist_lo(1B), dist_hi(1B), channel(1B)]
+                        channel & 0x0F = zone index (0–8 for 3×3 SPAD map)
+        """
         assert self._bus is not None
 
-        # Result block starts at register 0x20, length 132 bytes
+        # Result block starts at register 0x20, length 132 bytes.
+        # read_i2c_block_data is capped at 32 bytes by SMBus; use raw i2c_rdwr instead.
         try:
-            data = self._bus.read_i2c_block_data(self._address, 0x20, 132)
+            write_msg = smbus2.i2c_msg.write(self._address, [0x20])
+            read_msg = smbus2.i2c_msg.read(self._address, 132)
+            self._bus.i2c_rdwr(write_msg, read_msg)
+            data = list(read_msg)
         except OSError:
             return DTOFReading(distances_mm=[-1] * _NUM_ZONES, confidences=[0] * _NUM_ZONES)
 
-        distances: list[int] = []
-        confidences: list[int] = []
+        num_valid = data[2]
+        distances = [-1] * _NUM_ZONES
+        confidences = [0] * _NUM_ZONES
 
-        # Each zone result occupies 6 bytes (confidence 1B, distance 2B little-endian + padding)
-        for zone in range(_NUM_ZONES):
-            offset = zone * 6
-            confidence = data[offset]
-            distance = int.from_bytes(data[offset + 1 : offset + 3], "little")
-            confidences.append(confidence)
-            distances.append(distance if confidence > 0 else -1)
+        for i in range(num_valid):
+            off = 20 + i * 4
+            if off + 3 >= len(data):
+                break
+            confidence = data[off]
+            distance = data[off + 1] | (data[off + 2] << 8)
+            zone = data[off + 3] & 0x0F
+            if zone < _NUM_ZONES:
+                confidences[zone] = confidence
+                distances[zone] = distance if confidence > 0 else -1
 
         # Clear interrupt
         self._write_byte(_REG_INT_STATUS, 0x01)

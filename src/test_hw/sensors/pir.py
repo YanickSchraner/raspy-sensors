@@ -40,8 +40,8 @@ class PIRSensor:
 
     def read(self) -> PIRReading:
         """Return a fresh reading. The detected flag auto-clears after being read."""
-        detected = bool(self._pir.get_object_detected())  # type: ignore[union-attr]
-        moved = bool(self._pir.get_object_moved())  # type: ignore[union-attr]
+        detected = bool(self._pir.object_detected())
+        moved = bool(self._pir.raw_reading())
         return PIRReading(motion_detected=detected, raw_object_moved=moved)
 
     def clear_events(self) -> None:

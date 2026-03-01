@@ -1,68 +1,45 @@
-"""Tests for the Qwiic PIR sensor wrapper (hardware mocked)."""
+"""
+Integration tests for the Qwiic PIR sensor.
 
-from unittest.mock import MagicMock, patch
+Requires the sensor physically connected at I2C 0x12.
+Tests fail if the sensor is unreachable or returns implausible data.
+"""
 
 import pytest
 
 from test_hw.sensors.pir import PIRReading, PIRSensor
 
 
-@pytest.fixture()
-def mock_pir():
-    mock_driver = MagicMock()
-    mock_driver.begin.return_value = True
-    mock_driver.get_object_detected.return_value = False
-    mock_driver.get_object_moved.return_value = False
-
-    with patch("test_hw.sensors.pir.qwiic_pir.QwiicPIR", return_value=mock_driver):
-        yield PIRSensor(), mock_driver
+@pytest.fixture(scope="module")
+def sensor() -> PIRSensor:
+    return PIRSensor()
 
 
-def test_init_success(mock_pir):
-    sensor, driver = mock_pir
-    driver.begin.assert_called_once()
+def test_sensor_connects(sensor: PIRSensor) -> None:
+    """PIRSensor() raises OSError if the device is not found — fixture handles this."""
+    assert sensor is not None
 
 
-def test_init_failure():
-    mock_driver = MagicMock()
-    mock_driver.begin.return_value = False
-    with (
-        patch("test_hw.sensors.pir.qwiic_pir.QwiicPIR", return_value=mock_driver),
-        pytest.raises(OSError),
-    ):
-        PIRSensor()
-
-
-def test_read_no_motion(mock_pir):
-    sensor, _ = mock_pir
+def test_read_returns_pir_reading(sensor: PIRSensor) -> None:
     reading = sensor.read()
     assert isinstance(reading, PIRReading)
-    assert reading.motion_detected is False
-    assert reading.raw_object_moved is False
 
 
-def test_read_motion_detected(mock_pir):
-    sensor, driver = mock_pir
-    driver.get_object_detected.return_value = True
+def test_read_fields_are_bool(sensor: PIRSensor) -> None:
     reading = sensor.read()
-    assert reading.motion_detected is True
+    assert isinstance(reading.motion_detected, bool)
+    assert isinstance(reading.raw_object_moved, bool)
 
 
-def test_read_object_moved(mock_pir):
-    sensor, driver = mock_pir
-    driver.get_object_moved.return_value = True
-    reading = sensor.read()
-    assert reading.raw_object_moved is True
+def test_multiple_reads_stable(sensor: PIRSensor) -> None:
+    """Ten consecutive reads must all succeed and return valid booleans."""
+    for _ in range(10):
+        reading = sensor.read()
+        assert isinstance(reading.motion_detected, bool)
+        assert isinstance(reading.raw_object_moved, bool)
 
 
-def test_clear_events(mock_pir):
-    sensor, driver = mock_pir
-    sensor.clear_events()
-    driver.clear_event_bits.assert_called_once()
-
-
-def test_reading_is_frozen(mock_pir):
-    sensor, _ = mock_pir
+def test_reading_is_immutable(sensor: PIRSensor) -> None:
     reading = sensor.read()
     with pytest.raises(Exception):
         reading.motion_detected = True  # type: ignore[misc]

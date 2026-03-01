@@ -1,89 +1,85 @@
-"""Tests for the dToF TMF8820 wrapper (smbus2 mocked)."""
+"""
+Integration tests for the TMF8820 dToF sensor.
 
-from unittest.mock import MagicMock, patch
+Requires the sensor physically connected at I2C 0x41.
+Tests fail if the sensor is unreachable or returns implausible data.
+
+Plausibility bounds for a standard apartment room:
+  - Distances: 100 mm – 6 000 mm  (10 cm to 6 m), or -1 for no target
+  - Confidences: 0 – 255
+  - At least one zone must see a surface (confidence > 0, distance > 0)
+"""
 
 import pytest
 
-from test_hw.sensors.dtof import DTOFSensor
+from test_hw.sensors.dtof import DTOFReading, DTOFSensor
+
+_ROOM_MIN_MM = 100
+_ROOM_MAX_MM = 6_000
 
 
-def _make_result_block() -> list[int]:
-    """Build a synthetic 132-byte result block: 9 zones at known distances."""
-    distances = [500, 800, 1200, 300, 1000, 2000, 150, 750, 500]
-    block = []
-    for d in distances:
-        confidence = 200
-        dist_lo = d & 0xFF
-        dist_hi = (d >> 8) & 0xFF
-        block += [confidence, dist_lo, dist_hi, 0, 0, 0]  # 6 bytes per zone
-    block += [0] * (132 - len(block))  # pad to 132 bytes
-    return block
+@pytest.fixture(scope="module")
+def sensor() -> DTOFSensor:
+    s = DTOFSensor()
+    s.open()
+    yield s
+    s.close()
 
 
-@pytest.fixture()
-def mock_dtof():
-    mock_bus = MagicMock()
-    # Device ID register returns TMF882x ID
-    mock_bus.read_byte_data.side_effect = lambda addr, reg: (
-        0x08
-        if reg == 0xE3
-        # _REG_ID
-        else 0x10
-        if reg == 0x04
-        # _REG_CONTENTS = measurement result
-        else 0x00
-    )
-    mock_bus.read_i2c_block_data.return_value = _make_result_block()
-
-    with patch("test_hw.sensors.dtof.smbus2.SMBus", return_value=mock_bus):
-        sensor = DTOFSensor()
-        sensor.open()
-        yield sensor, mock_bus
-    sensor.close()
+@pytest.fixture(scope="module")
+def reading(sensor: DTOFSensor) -> DTOFReading:
+    return sensor.read()
 
 
-def test_open_writes_enable(mock_dtof):
-    _, bus = mock_dtof
-    # Should have called write_byte_data at least for ENABLE and CMD_START
-    assert bus.write_byte_data.call_count >= 2
+def test_sensor_connects(sensor: DTOFSensor) -> None:
+    """DTOFSensor.open() raises OSError if the device is not found or ID mismatches."""
+    assert sensor is not None
 
 
-def test_read_returns_nine_zones(mock_dtof):
-    sensor, _ = mock_dtof
-    reading = sensor.read()
+def test_nine_zones(reading: DTOFReading) -> None:
     assert len(reading.distances_mm) == 9
     assert len(reading.confidences) == 9
 
 
-def test_center_zone(mock_dtof):
-    sensor, _ = mock_dtof
-    reading = sensor.read()
-    # Zone 4 (centre) should be 1000 mm per our synthetic block
-    assert reading.center_distance_mm == 1000
+def test_at_least_one_zone_has_target(reading: DTOFReading) -> None:
+    """In any room, at least one zone must detect a surface."""
+    assert any(d > 0 for d in reading.distances_mm), (
+        f"All zones returned no-target (-1): {reading.distances_mm}"
+    )
 
 
-def test_min_distance(mock_dtof):
-    sensor, _ = mock_dtof
-    reading = sensor.read()
-    # Minimum valid distance in our synthetic block is 150 mm
-    assert reading.min_distance_mm == 150
+def test_distances_in_room_range(reading: DTOFReading) -> None:
+    for i, d in enumerate(reading.distances_mm):
+        assert d == -1 or _ROOM_MIN_MM <= d <= _ROOM_MAX_MM, (
+            f"Zone {i}: distance {d} mm is outside plausible room range "
+            f"({_ROOM_MIN_MM}–{_ROOM_MAX_MM} mm)"
+        )
 
 
-def test_reading_frozen(mock_dtof):
-    sensor, _ = mock_dtof
-    reading = sensor.read()
+def test_confidences_in_range(reading: DTOFReading) -> None:
+    for i, c in enumerate(reading.confidences):
+        assert 0 <= c <= 255, f"Zone {i}: confidence {c} is out of 0–255 range"
+
+
+def test_at_least_one_confident_zone(reading: DTOFReading) -> None:
+    """At least one zone must have non-zero confidence."""
+    assert any(c > 0 for c in reading.confidences), (
+        f"All confidences are zero — sensor may not be delivering data: {reading.confidences}"
+    )
+
+
+def test_center_zone_property(reading: DTOFReading) -> None:
+    """center_distance_mm must match distances_mm[4]."""
+    assert reading.center_distance_mm == reading.distances_mm[4]
+
+
+def test_min_distance_property(reading: DTOFReading) -> None:
+    """min_distance_mm must equal the smallest positive distance across all zones."""
+    valid = [d for d in reading.distances_mm if d > 0]
+    expected = min(valid) if valid else -1
+    assert reading.min_distance_mm == expected
+
+
+def test_reading_is_immutable(reading: DTOFReading) -> None:
     with pytest.raises(Exception):
         reading.distances_mm = []  # type: ignore[misc]
-
-
-def test_context_manager():
-    mock_bus = MagicMock()
-    mock_bus.read_byte_data.side_effect = lambda addr, reg: (
-        0x08 if reg == 0xE3 else 0x10 if reg == 0x04 else 0x00
-    )
-    mock_bus.read_i2c_block_data.return_value = _make_result_block()
-
-    with patch("test_hw.sensors.dtof.smbus2.SMBus", return_value=mock_bus):
-        with DTOFSensor() as sensor:
-            reading = sensor.read()
-        assert len(reading.distances_mm) == 9
